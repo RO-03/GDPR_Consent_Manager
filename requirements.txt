@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+python-multipart
+psycopg2-binary
+python-jose[cryptography]
+passlib
+bcrypt==4.0.1
+structlog
+sqlalchemy
+
+# --- Testing & Quality ---
+pytest
+httpx
+pytest-asyncio
+pytest-env
+pytest-cov  # For Coverage Artifacts
+pylint      # For Lint Score (X/10)

@@ -1,0 +1,12 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Docker
+.dockerignore
+.env
+
+# OS files
+.DS_Store
+Thumbs.db

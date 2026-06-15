@@ -1,0 +1,45 @@
+services:
+  # The FastAPI Application
+  backend-app:
+    build: .
+    environment:
+      # NEW: Updated credentials to match the new DB
+      - DATABASE_URL=postgresql://gdpr_user:supersecret_gdpr_pass@db:5432/gdpr_consent_db
+    volumes:
+      - .:/app # Mount code for live reloading
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+
+  # The PostgreSQL Database
+  db:
+    image: postgres:15
+    environment:
+      # NEW: All new credentials
+      - POSTGRES_USER=gdpr_user
+      - POSTGRES_PASSWORD=supersecret_gdpr_pass
+      - POSTGRES_DB=gdpr_consent_db
+      # FIX: This is the correct way to enable data checksums
+      - POSTGRES_INITDB_ARGS=--data-checksums
+    volumes:
+      # NEW: A new, fresh volume name to avoid old data
+      - gdpr_pg_data:/var/lib/postgresql/data
+    ports:
+      # This port is safe (avoids conflict with your local Postgres 18)
+      - "5433:5432"
+
+  # The Nginx API Gateway
+  api-gateway:
+    image: nginx:latest
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      # NEW: Using port 8080 to avoid conflicts
+      - "8080:80"
+    depends_on:
+      - backend-app
+
+volumes:
+  # NEW: Declaring the new, fresh volume name
+  gdpr_pg_data:

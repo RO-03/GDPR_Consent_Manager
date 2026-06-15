@@ -1,0 +1,162 @@
+name: CI-CD Pipeline
+
+on:
+  push:
+    branches: ["main", "develop", "feature/*"]
+  pull_request:
+    branches: ["main", "develop"]
+
+jobs:
+  # ==================================================
+  # JOB 1: QUALITY GATE (Build, Lint, Test, Coverage)
+  # ==================================================
+  quality-check:
+    runs-on: ubuntu-latest
+    services:
+      postgres_test:
+        image: postgres:15
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: test_gdpr_consent_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.11"
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y build-essential libffi-dev
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # --- RUBRIC REQ: Lint Score >= 7.5 ---
+      - name: Run Pylint (Score Check)
+        run: |
+          mkdir -p reports
+          # This runs pylint and saves the output. 
+          # It fails if the score is < 7.5
+          pylint --fail-under=7.5 --output-format=text app/ main.py security.py | tee reports/pylint_report.txt
+
+      - name: Upload Lint Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: reports/pylint_report.txt
+
+      # --- RUBRIC REQ: Coverage HTML Report ---
+      - name: Run Pytest with HTML Coverage
+        run: |
+          # Generates htmlcov/ directory
+          pytest --cov=app --cov-report=html --cov-fail-under=75
+        env:
+          PYTHONPATH: .
+          DATABASE_URL: postgresql://test_user:test_password@localhost:5432/test_gdpr_consent_db
+
+      - name: Upload Coverage Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html-report
+          path: htmlcov/
+
+  # ==================================================
+  # JOB 2: SECURITY SCAN (OWASP ZAP)
+  # ==================================================
+  security-scan:
+    runs-on: ubuntu-latest
+    needs: quality-check # Runs only if quality checks pass
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build and start application
+        run: docker compose up --build -d
+
+      - name: Wait for API
+        run: |
+          timeout=60
+          elapsed=0
+          until curl -s http://localhost:8080/health | grep -q '"status":"ok"' || [ $elapsed -ge $timeout ]; do
+            sleep 5
+            elapsed=$((elapsed + 5))
+            echo "Waiting... ($elapsed s)"
+          done
+
+      - name: Run ZAP Scan
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/zap/wrk/:rw \
+            --network=host \
+            -u root \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:8080/docs -r zap_report.html -I
+
+      - name: Upload ZAP Report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-zap-report
+          path: zap_report.html
+
+      - name: Shutdown Docker
+        if: always()
+        run: docker compose down
+
+  # ==================================================
+  # JOB 3: DEPLOYMENT ARTIFACT (The Final ZIP)
+  # ==================================================
+  package-artifacts:
+    runs-on: ubuntu-latest
+    needs: [quality-check, security-scan]
+    if: always() # Try to package even if security finds warnings
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Download Lint Report
+        uses: actions/download-artifact@v4
+        with:
+          name: lint-report
+          path: final_package/reports/lint
+
+      - name: Download Coverage Report
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-html-report
+          path: final_package/reports/coverage
+
+      - name: Download Security Report
+        uses: actions/download-artifact@v4
+        with:
+          name: security-zap-report
+          path: final_package/reports/security
+
+      - name: Create Deployment Bundle
+        run: |
+          mkdir -p final_package/src
+          # Copy source code
+          cp -r app main.py security.py requirements.txt Dockerfile docker-compose.yml final_package/src/
+
+          # Zip everything
+          cd final_package
+          zip -r ../deployment-bundle.zip .
+
+      - name: Upload Final Deployment Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-bundle
+          path: deployment-bundle.zip
